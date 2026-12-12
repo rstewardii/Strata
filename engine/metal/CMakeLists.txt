@@ -227,6 +227,7 @@ file(GLOB STRATA_METAL_ENGINE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_D
 
 if(STRATA_WITH_LOOP_BUILD)   # q4_lite only: generate.cpp names the loop adapter entry points; Metal has its own loop in src/engine/loop.inc
   list(APPEND STRATA_METAL_HOST_SOURCES ${S}/kernels/loop_adapter_stub.cpp)
+  list(APPEND STRATA_METAL_HOST_SOURCES ${S}/kernels/abliterate_stub.cpp)
 endif()
 add_library(strata_metal_host STATIC ${STRATA_METAL_HOST_SOURCES})
 target_include_directories(strata_metal_host PUBLIC ${STRATA_ROOT}/include ${S}/core ${STRATA_ROOT}/third_party/ggml)

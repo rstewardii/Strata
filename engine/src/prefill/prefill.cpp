@@ -75,6 +75,7 @@
 #include "strata/kernels/cvec.hpp"
 #ifdef STRATA_WITH_LOOP
 #include "strata/kernels/loop_adapter.hpp"
+#include "strata/kernels/abliterate.hpp"
 #endif
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/core/layer.hpp"
@@ -5768,6 +5769,10 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         if (loop_on) strata::kernels::loop_lora_add_f16(m.y_h, (int) (ld_y ? ld_y : ZV), m.bo, (int) N, pass, l, strata::kernels::LoopTarget::kGdnOut, (int) T, m.cs);
                     }
 #endif
+                    if (!kva_state_only)
+                        if (const auto* ab = strata::kernels::abliterate_module(l, strata::kernels::AblateSite::kSsmOut))
+                            strata::kernels::abliterate_rows(m.bo, N, *ab, nullptr, nullptr, T,
+                                                             strata::kernels::abliterate_strength(), m.cs);
                     ++gdn_index;
                     if (kva_state_only) {
                         // the layer consumed no expert: its stream entries must still be released, or the issuer
@@ -6154,6 +6159,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
 #ifdef STRATA_WITH_LOOP
                     if (loop_on) strata::kernels::loop_lora_add_f16(m.attn_h, (int) (ld_a ? ld_a : kQW), m.bo, (int) N, pass, l, strata::kernels::LoopTarget::kQsaO, (int) T, m.cs);
 #endif
+                    if (const auto* ab = strata::kernels::abliterate_module(l, strata::kernels::AblateSite::kAttnOut))
+                        strata::kernels::abliterate_rows(m.bo, N, *ab, nullptr, nullptr, T,
+                                                         strata::kernels::abliterate_strength(), m.cs);
                     ++qsa_index;
                     if (!kv_prefetch_after(l + 1, qsa_index)) return false;
                 } else {
@@ -8560,6 +8568,22 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                            !m.xn16_lo && xn16_safe && pf_fuse_combine_write_on() && T >= 64 && fuse_m;
                     }
 #endif
+                    // --abliterate: the routed experts' down outputs (Dm) and the shared expert's (shared), applied
+                    // once, after every expert path has written its rows and before the combine reads them.  A row is
+                    // Dm + slot[i] with expert ids[i] (fused::group's slot is a permutation of T*K); rows computed off
+                    // this device (a peer) or stored as FP16 (the gfx11 fused path) are refused rather than skipped.
+                    if (const auto* ab = strata::kernels::abliterate_module(l, strata::kernels::AblateSite::kExperts)) {
+                        if (peer_now || dm16_used) {
+                            err = "abliterate: the prompt path's expert rows are off-device (peer) or FP16 on this card; "
+                                  "--abliterate does not support that layout yet";
+                            return false;
+                        }
+                        strata::kernels::abliterate_rows(m.Dm, N, *ab, m.slot_dev, m.ids, T * K,
+                                                         strata::kernels::abliterate_strength(), m.cs);
+                    }
+                    if (const auto* ab = strata::kernels::abliterate_module(l, strata::kernels::AblateSite::kShDown))
+                        strata::kernels::abliterate_rows(m.shared, N, *ab, nullptr, nullptr, T,
+                                                         strata::kernels::abliterate_strength(), m.cs);
                     if (!combine_deferred) {
                         if (peer_now && m.pp->sums && m.pp->f16)
                             moe_combine_peer16(m.Dm, m.slot_dev, m.w, m.shared, m.sg, m.pp->host_sum16, m.pp->back_at, m.bo, T, m.cs);
@@ -10445,6 +10469,9 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                             gdn_recurrence(state, m.hbuf, m.gate, m.beta, m.z, (const float*) wnm->data, EPS, m.y, m.y_h, T, cs);
                         pt.mark(kPfGdnOut, cs);
                         if (!native_proj(m.gemm, wo, m.y_h, m.bo, T, v.name("ssm_out.weight"), err)) return false;
+                        if (const auto* ab = strata::kernels::abliterate_module(l, strata::kernels::AblateSite::kSsmOut))
+                            strata::kernels::abliterate_rows(m.bo, N, *ab, nullptr, nullptr, T,
+                                                             strata::kernels::abliterate_strength(), m.cs);
                         ++gdn_index;
                     } else if (half == 0) {
                         // ======================= QSA (run_impl's, without its debug dumps) =======================
@@ -10578,6 +10605,9 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                         pt.mark(kPfQsa, cs);
                         if (!gated) gate_attn(m.attn, m.Qf, m.attn_h, T, cs);
                         if (!native_proj(m.gemm, wo, m.attn_h, m.bo, T, v.name("attn_output.weight"), err)) return false;
+                        if (const auto* ab = strata::kernels::abliterate_module(l, strata::kernels::AblateSite::kAttnOut))
+                            strata::kernels::abliterate_rows(m.bo, N, *ab, nullptr, nullptr, T,
+                                                             strata::kernels::abliterate_strength(), m.cs);
                         ++qsa_index;
                     } else {
                         // ======================= the FFN half: router + shared expert now, the experts later =========

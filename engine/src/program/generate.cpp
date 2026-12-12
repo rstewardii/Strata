@@ -174,6 +174,7 @@
 #ifdef STRATA_WITH_LOOP
 #include "strata/kernels/loop_adapter.hpp"
 #endif
+#include "strata/kernels/abliterate.hpp"
 #include "strata/core/progress.hpp"
 #include "strata/core/stream_watch.hpp"
 #include "strata/core/gpu_pause_time.hpp"
@@ -1258,6 +1259,12 @@ struct Options {
     int32_t loop_cd_think_start = 248068;  ///< --loop-cd-think-ids START END (<think>, default Qwen3.8-Flash-Next)
     int32_t loop_cd_think_end = 248069;    ///< --loop-cd-think-ids START END (</think>, default Qwen3.8-Flash-Next)
 #endif
+    /// Runtime refusal-subspace ablation (strata/kernels/abliterate.hpp): an adapter GGUF's `lora_b` directions
+    /// projected out of the residual writers' outputs (ssm_out / attn_output / ffn_down_shexp / ffn_down_exps).
+    /// No weights are rewritten, so the edit is quant- and fine-tune-agnostic and 0 restores the stock model.
+    std::string abliterate;               ///< --abliterate FILE (GGUF; `lora_b` tensors are the only ones read; STRATA_ABLITERATE also names it)
+    bool abliterate_strength_set = false; ///< --abliterate-strength was given (an environment value does not override it)
+    float abliterate_strength = 1.5f;     ///< --abliterate-strength S (default 1.5: the published `W - 1.5 B B^T W`)
 };
 
 void usage() {
@@ -1449,6 +1456,9 @@ void usage() {
                  "  --loop-cd-thinking   opt-in: gate LoopCD-Hidden to active <think>...</think> spans only\n"
                  "  --loop-cd-think-ids START END  <think> and </think> token IDs (default 248068 248069; implies --loop-cd-thinking)\n"
 #endif
+                 "  --abliterate FILE    rank-2 refusal-subspace adapter (GGUF, lora_b): applied to the projection outputs of\n"
+                 "                       ssm_out / attn_output / ffn_down_shexp / ffn_down_exps (no weight is rewritten)\n"
+                 "  --abliterate-strength S  the edit's multiplier (default 1.5 = the published W - 1.5 B B^T W; 0 = stock)\n"
                  "  --no-token-graph     A/B: two graphs per layer (the host launches each) instead of one per token\n"
                  "  --no-fused-gr        A/B: the six-kernel hyper-connection read and a separate write (native)\n"
                  "  --prefill CHUNK      batched prompt processing in chunks of CHUNK tokens (needs --native); auto =\n"
@@ -4289,6 +4299,11 @@ int main(int argc, char** argv) {
         else if (a == "--vision") o.vision = true;
         else if (a == "--session-save-reclaim") o.session_save_reclaim = true;
         else if (a == "--prompt-cache") o.prompt_cache = std::max(0, std::atoi(next("--prompt-cache")));
+        else if (a == "--abliterate") o.abliterate = next("--abliterate");
+        else if (a == "--abliterate-strength") {
+            o.abliterate_strength = (float) std::atof(next("--abliterate-strength"));
+            o.abliterate_strength_set = true;
+        }
 #if defined(STRATA_GPU_METAL)  // loop-metal
         else if (a == "--loop-adapter") o.loop_adapter = next("--loop-adapter");
         else if (a == "--loop-coda") o.loop_coda = next("--loop-coda");
@@ -4438,6 +4453,11 @@ int main(int argc, char** argv) {
             o.loop_cd_thinking = true;
         }
 #endif
+        else if (a == "--abliterate") o.abliterate = next("--abliterate");
+        else if (a == "--abliterate-strength") {
+            o.abliterate_strength = (float) std::atof(next("--abliterate-strength"));
+            o.abliterate_strength_set = true;
+        }
         else if (a == "--no-spec-split") o.spec_split = false;
         else if (a == "--eos-ids") {
             std::string e;
@@ -6338,6 +6358,25 @@ int main(int argc, char** argv) {
                      o.loop_adapter.c_str());
     }
 #endif
+    // **The environment names the adapter too**, so a launcher that passes settings as environment (a container
+    // preset, a wrapper) does not have to know the engine's flags: a command-line value wins over it.
+    if (o.abliterate.empty()) {
+        if (const char* e = std::getenv("STRATA_ABLITERATE"); e != nullptr && e[0] != '\0') o.abliterate = e;
+    }
+    if (!o.abliterate.empty() && !o.abliterate_strength_set) {
+        if (const char* s = std::getenv("STRATA_ABLITERATE_STRENGTH"); s != nullptr && s[0] != '\0')
+            o.abliterate_strength = (float) std::atof(s);
+    }
+    if (!o.abliterate.empty()) {
+        std::string abl_sum, abl_err;
+        if (!strata::kernels::abliterate_load(o.abliterate, g.n_layers, g.n_embd, g.n_expert, abl_sum, abl_err)) {
+            std::fprintf(stderr, "strata generate: %s\n", abl_err.c_str());
+            return 2;
+        }
+        strata::kernels::abliterate_set_strength(o.abliterate_strength);
+        std::fprintf(stderr, "strata generate: abliteration loaded (%s) from %s; strength %.3f\n", abl_sum.c_str(),
+                     o.abliterate.c_str(), (double) strata::kernels::abliterate_strength());
+    }
     const int64_t mtp_drafter_mib =
         !o.mtp.empty() ? strata::core::MtpDrafter::reserve_mib(o.mtp, strata::program::stage_reserve::kDrafterMib)
                        : strata::program::stage_reserve::kDrafterMib;

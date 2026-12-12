@@ -82,6 +82,7 @@ bool nv8211_batch_wide() {
 #include "strata/kernels/cvec.hpp"
 #ifdef STRATA_WITH_LOOP
 #include "strata/kernels/loop_adapter.hpp"
+#include "strata/kernels/abliterate.hpp"
 #endif
 #include "strata/kernels/gr.hpp"
 #include "strata/kernels/kv_q4.hpp"
@@ -2643,6 +2644,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
 #ifdef STRATA_WITH_LOOP
                 if (has_gdn_l) loop_lora_add(y_ + (size_t) tb * ZV, (int) ZV, bo_ + (size_t) tb * N, (int) N, pass, l, LoopTarget::kGdnOut, n, cs);
 #endif
+                if (const auto* ab = strata::kernels::abliterate_module(l, strata::kernels::AblateSite::kSsmOut))
+                    strata::kernels::abliterate_rows(bo_ + (size_t) tb * N, N, *ab, nullptr, nullptr, n,
+                                                     strata::kernels::abliterate_strength(), cs);
                 }
             } else {
                 // ======================= QSA =======================
@@ -3365,6 +3369,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                     loop_lora_add(attn32_ + (size_t) tb * NH * HD, (int) (NH * HD), bo_ + (size_t) tb * N, (int) N,
                                   pass, l, LoopTarget::kQsaO, n, cs);
 #endif
+                if (const auto* ab = strata::kernels::abliterate_module(l, strata::kernels::AblateSite::kAttnOut))
+                    strata::kernels::abliterate_rows(bo_ + (size_t) tb * N, N, *ab, nullptr, nullptr, n,
+                                                     strata::kernels::abliterate_strength(), cs);
             }
         } catch (const std::exception& e) {
             err = "verify layer " + std::to_string(l) + ": " + e.what();
@@ -3935,6 +3942,16 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
 #if defined(STRATA_Q4_OPT) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
         sh9_[grp] = {};
 #endif
+        // --abliterate: the routed experts' down outputs (parts_, row = token*K + slot) and the shared expert's
+        // (shared_), after every path has written its rows and before the combine reads them.  ids_ is the expert of
+        // each row.  The n-gram hit rows are already folded into these rows and are projected with them: a hit vector
+        // has no weight-space edit of its own, and projecting it is a bounded, uniform perturbation of the same span.
+        if (const auto* ab = strata::kernels::abliterate_module(l, strata::kernels::AblateSite::kExperts))
+            strata::kernels::abliterate_rows(parts_ + (size_t) tb * K * N, N, *ab, nullptr, ids_ + tb * K,
+                                             (int64_t) n * K, strata::kernels::abliterate_strength(), cs);
+        if (const auto* ab = strata::kernels::abliterate_module(l, strata::kernels::AblateSite::kShDown))
+            strata::kernels::abliterate_rows(shared_ + tb * N, N, *ab, nullptr, nullptr, n,
+                                             strata::kernels::abliterate_strength(), cs);
         strata::dispatch::notef("combine layer: kind %ld (0 per-token, 1 multi, 2 multi+hits, 3 multi+hits gated)", (long) (sg_gated_[grp] ? 3 : hits_in_combine ? 2 : (dec_batch && n > 1 && native_moe_combine_enabled()) ? 1 : 0));
         if (sg_gated_[grp]) {   // STRATA_LFUSE: the shared expert's gate was not applied: the combine applies it (all rows are hits)
             try {
