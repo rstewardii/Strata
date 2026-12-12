@@ -60,10 +60,16 @@ float abliterate_strength();
 /// The module for (layer, site), or nullptr when the adapter does not edit it.
 const AblateModule* abliterate_module(int64_t layer, AblateSite site);
 
-/// `base[rows[i]] -= strength * B_e (B_e^T base[rows[i]])` for every i, where `e = experts[i]` indexes the
-/// kExperts table (ignored for a dense module).  `rows == nullptr` means row i is row i (the packed
+/// The raw projection: `base[rows[i]] -= strength * B_e (B_e^T base[rows[i]])` for every i, where `e = experts[i]`
+/// indexes the kExperts table (ignored for a dense module).  `rows == nullptr` means row i is row i (the packed
 /// `[n_tok, top_k]` decode buffer); otherwise `rows` is the row permutation (`slot`) the prompt path keeps.
-/// `row_ld` is the row stride in floats.  A no-op when unloaded, strength is 0, or the module is not loaded.
+/// `row_ld` is the row stride in floats.  No store check, so the parity test can compare the kernel to a CPU
+/// reference without loading an adapter; `abliterate_rows` is the entry point the engine calls.
+void abliterate_apply(float* base, int64_t row_ld, const AblateModule& m, const int32_t* rows, const int32_t* experts,
+                      int64_t n_rows, float strength, void* stream);
+
+/// The checked entry point: a no-op when unloaded, strength is 0, or the module is not loaded; otherwise calls
+/// `abliterate_apply`.
 void abliterate_rows(float* base, int64_t row_ld, const AblateModule& m, const int32_t* rows, const int32_t* experts,
                      int64_t n_rows, float strength, void* stream);
 

@@ -162,6 +162,10 @@ void abliterate_free() {
 bool abliterate_load(const std::string& gguf_path, int64_t n_layers, int64_t n_embd, int64_t n_expert,
                      std::string& summary, std::string& err) {
     abliterate_free();
+#if !defined(STRATA_WITH_LOOP)
+    err = "abliterate: --abliterate is built for the q4_lite (Qwen4) geometry only";
+    return false;
+#endif
     Store& st = store();
     if (n_layers <= 0 || n_embd <= 0 || n_expert <= 0) {
         err = "abliterate: model geometry is not known yet (n_layers/n_embd/n_expert)";
@@ -325,15 +329,21 @@ bool abliterate_load(const std::string& gguf_path, int64_t n_layers, int64_t n_e
     return true;
 }
 
-void abliterate_rows(float* base, int64_t row_ld, const AblateModule& m, const int32_t* rows, const int32_t* experts,
-                     int64_t n_rows, float strength, void* stream) {
-    if (!store().loaded || !m.valid() || base == nullptr || n_rows <= 0 || row_ld <= 0) return;
+void abliterate_apply(float* base, int64_t row_ld, const AblateModule& m, const int32_t* rows, const int32_t* experts,
+                      int64_t n_rows, float strength, void* stream) {
+    if (!m.valid() || base == nullptr || n_rows <= 0 || row_ld <= 0) return;
     if (!std::isfinite(strength) || strength == 0.0f) return;
     if (m.rank < 1 || m.rank > kMaxRank) return;
     ablate_rows_kernel<<<(unsigned) n_rows, kThreads, 0, (cudaStream_t) stream>>>(
         base, row_ld, m.b, m.stride, m.out_dim, m.rank, rows, experts, n_rows, strength);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) ck(e, "launch");
+}
+
+void abliterate_rows(float* base, int64_t row_ld, const AblateModule& m, const int32_t* rows, const int32_t* experts,
+                     int64_t n_rows, float strength, void* stream) {
+    if (!store().loaded) return;
+    abliterate_apply(base, row_ld, m, rows, experts, n_rows, strength, stream);
 }
 
 }  // namespace strata::kernels

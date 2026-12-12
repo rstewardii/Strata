@@ -1497,6 +1497,17 @@ off, the output is token for token the stock model's.
 
 ---
 
+<a id="runtime-abliteration-adapter"></a>
+## Runtime abliteration adapter (experimental, off by default)
+
+`--abliterate FILE` is a different, opt-in refusal-removal mechanism from the control vector above. It reads a rank-2
+`lora_b` adapter and applies `y -= strength * B (B^T y)` to four residual writers of the q4_lite (Qwen4-35B-A3B) engine, on
+CUDA and HIP. The weights are not changed, so the edit is quant-independent and `--abliterate-strength 0` is the stock model
+exactly. The adapter is not shipped with Strata; the format, limits, safety notice and provenance are in
+[ABLITERATE.md](ABLITERATE.md).
+
+---
+
 ## RTX 30 series (sm_86) and Tesla P100 (sm_60): bitwise decode switches on by default
 
 Switches that are bit-exact on every card are on by default per architecture (`engine/include/strata/core/nv_defaults.hpp`, set before

@@ -227,8 +227,10 @@ file(GLOB STRATA_METAL_ENGINE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_D
 
 if(STRATA_WITH_LOOP_BUILD)   # q4_lite only: generate.cpp names the loop adapter entry points; Metal has its own loop in src/engine/loop.inc
   list(APPEND STRATA_METAL_HOST_SOURCES ${S}/kernels/loop_adapter_stub.cpp)
-  list(APPEND STRATA_METAL_HOST_SOURCES ${S}/kernels/abliterate_stub.cpp)
 endif()
+# generate.cpp names the abliteration entry points on every geometry; Metal has no projection, so the stub refuses
+# the flag at load time instead of linking nothing or silently serving stock weights.
+list(APPEND STRATA_METAL_HOST_SOURCES ${S}/kernels/abliterate_stub.cpp)
 add_library(strata_metal_host STATIC ${STRATA_METAL_HOST_SOURCES})
 target_include_directories(strata_metal_host PUBLIC ${STRATA_ROOT}/include ${S}/core ${STRATA_ROOT}/third_party/ggml)
 target_compile_definitions(strata_metal_host PUBLIC STRATA_NATIVE_EXPERTS=1 STRATA_HAVE_DFLASH2=1 STRATA_VERSION="0.1.75.1-metal")

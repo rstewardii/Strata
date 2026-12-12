@@ -969,6 +969,16 @@ if(STRATA_NATIVE_EXPERTS)
     target_link_libraries(native_dense_types_parity PRIVATE strata_kernels strata_kernels_cpu ${_strata_gpu_runtime_target})
     add_test(NAME native_dense_types_parity COMMAND native_dense_types_parity)
     set_tests_properties(native_dense_types_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+    if(STRATA_ENABLE_CUDA AND STRATA_WITH_LOOP_BUILD)
+      # --abliterate (q4_lite only): the rank-2 projection kernel against the CPU reference, and the adapter
+      # loader's refusals on synthetic GGUFs (tests/core/gguf_fixture.hpp).  No model, no network.
+      add_executable(abliterate_test tests/kernels/abliterate_test.cu)
+      target_include_directories(abliterate_test PRIVATE ${_strata_gpu_include_directories}
+                                                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)
+      target_link_libraries(abliterate_test PRIVATE strata_kernels strata_artifact ${_strata_gpu_runtime_target})
+      add_test(NAME abliterate_test COMMAND abliterate_test)
+      set_tests_properties(abliterate_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+    endif()
   endif()
   # #296's real-weight checks (OrcaRouter Q4_K_S files; docs/ORCA_Q4_K_S.md) - test programs, not part of a release
   if((STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP) AND STRATA_BUILD_TESTS)

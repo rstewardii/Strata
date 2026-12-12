@@ -73,9 +73,9 @@
 #include "strata/kernels/qsa.hpp"
 #include "strata/kernels/kv_stream.hpp"
 #include "strata/kernels/cvec.hpp"
+#include "strata/kernels/abliterate.hpp"
 #ifdef STRATA_WITH_LOOP
 #include "strata/kernels/loop_adapter.hpp"
-#include "strata/kernels/abliterate.hpp"
 #endif
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/core/layer.hpp"

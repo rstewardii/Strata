@@ -346,8 +346,10 @@ foreach(k IN LISTS _kernel_cu)
 endforeach()
 if(STRATA_WITH_LOOP_BUILD)   # q4_lite only: the generic engine sources name the loop adapter entry points
   list(APPEND _kernel_files src/kernels/loop_adapter_stub.cpp)
-  list(APPEND _kernel_files src/kernels/abliterate_stub.cpp)
 endif()
+# generate.cpp names the abliteration entry points on every geometry; SYCL has no projection, so the stub refuses
+# the flag at load time instead of linking nothing or silently serving stock weights.
+list(APPEND _kernel_files src/kernels/abliterate_stub.cpp)
 strata_resolve(_kernels ${_kernel_files} src/kernels/ngram.cpp src/ngram/ple_reader.cpp src/platform/direct_file.cpp)
 list(APPEND _kernels ${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/cuda/qsa_prompt_attn_xmx.dp.cpp)   # port-only: the XMX prompt attention
 list(APPEND _kernels ${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/cuda/qsa_prompt_attn_union.dp.cpp) # port-only: the same over 8-query selection unions

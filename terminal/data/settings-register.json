@@ -24,6 +24,76 @@
  ],
  "settings": [
   {
+   "name": "STRATA_ABLITERATE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 6364,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/ABLITERATE.md:37"
+   ],
+   "first_commit": "86cf3314a1",
+   "first_date": "2026-12-12",
+   "since": null,
+   "last_commit": "86cf3314a1",
+   "last_date": "2026-12-12",
+   "status": "opt-in",
+   "owner": "program",
+   "note": "[reviewed] runtime refusal-subspace adapter (q4_lite CUDA/HIP, off by default); see docs/ABLITERATE.md",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_ABLITERATE_STRENGTH",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 6367,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/ABLITERATE.md:38"
+   ],
+   "first_commit": "86cf3314a1",
+   "first_date": "2026-12-12",
+   "since": null,
+   "last_commit": "86cf3314a1",
+   "last_date": "2026-12-12",
+   "status": "opt-in",
+   "owner": "program",
+   "note": "[reviewed] multiplier for --abliterate; 0 is the stock model (docs/ABLITERATE.md)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_ACT_DUMP",
    "backends": [
     "cpu"

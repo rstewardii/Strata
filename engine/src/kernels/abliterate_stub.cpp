@@ -17,6 +17,8 @@ float abliterate_strength() { return 1.5f; }
 
 const AblateModule* abliterate_module(int64_t, AblateSite) { return nullptr; }
 
+void abliterate_apply(float*, int64_t, const AblateModule&, const int32_t*, const int32_t*, int64_t, float, void*) {}
+
 void abliterate_rows(float*, int64_t, const AblateModule&, const int32_t*, const int32_t*, int64_t, float, void*) {}
 
 }  // namespace strata::kernels
