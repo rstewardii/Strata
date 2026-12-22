@@ -16,6 +16,8 @@
 #include <limits>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <random>
 #include <set>
@@ -33,6 +35,125 @@ static inline float bf16_to_f32(uint16_t h) {
     uint32_t u = (uint32_t)h << 16;
     float x; std::memcpy(&x, &u, 4);
     return x;
+}
+
+// Ported from alesha-pro/Strata mistral5-nano-sm86 (MIT).
+static bool test_cvec_project() {
+    constexpr int T = 2, R = 3, H = 3072, K = NC_CVEC_MAX_RANK;
+    std::vector<float> input(T * R * H), basis(K * H), scales(K), got(input.size());
+    for (size_t j = 0; j < input.size(); ++j) input[j] = (int(j % 97) - 48) / 16.f;
+    // Unit vectors with disjoint supports spanning warps and CTA iterations.
+    for (int k = 0; k < K; ++k) {
+        for (int h : {0, 65, 403, H - K}) basis[k * H + h + k] = h == 65 ? -0.5f : 0.5f;
+        scales[k] = k == 0 ? 1.f : (k == 1 ? 0.7f : (k == 2 ? 0.f : 0.25f));
+    }
+    float* x = nullptr;
+    if (cudaMalloc(&x, (input.size() + basis.size() + K) * sizeof(float)) != cudaSuccess) return false;
+    float* b = x + input.size();
+    float* s = b + basis.size();
+    bool ok = cudaMemcpy(b, basis.data(), basis.size() * sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess
+           && cudaMemcpy(s, scales.data(), K * sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess;
+    float worst = 0;
+    for (int rank : {0, 1, 3, K}) {
+        if (!ok || cudaMemcpy(x, input.data(), input.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess) {
+            ok = false; break;
+        }
+        nc_cvec_project(x, b, s, rank, T, H, R, 0);
+        if (cudaGetLastError() != cudaSuccess ||
+            cudaMemcpy(got.data(), x, got.size() * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) {
+            ok = false; break;
+        }
+        auto expected = input;
+        for (int r = 0; r < T * R; ++r) for (int k = 0; k < rank; ++k) {
+            double dot = 0;
+            for (int h = 0; h < H; ++h) dot += input[r * H + h] * basis[k * H + h];
+            for (int h = 0; h < H; ++h) expected[r * H + h] -= dot * scales[k] * basis[k * H + h];
+        }
+        for (size_t i = 0; i < got.size(); ++i) {
+            ok &= std::isfinite(got[i]);
+            worst = std::max(worst, std::abs(got[i] - expected[i]));
+        }
+    }
+    cudaFree(x);
+    ok &= worst < 1e-6f;
+    std::printf("[%s] NCV1 orthogonal projection and scaling: max_abs=%.8g\n", ok ? "PASS" : "FAIL", worst);
+    return ok;
+}
+
+// Host-only NCV1 loader tests: valid layout/scaling/layer filter and malformed headers.
+static bool test_cvec_loader() {
+    const auto dir = std::filesystem::temp_directory_path();
+    const auto path = dir / "nc_cvec_test.bin";
+    auto write_case = [&](const std::vector<uint8_t>& bytes) -> bool {
+        std::ofstream f(path, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        f.write(reinterpret_cast<const char*>(bytes.data()), (std::streamsize)bytes.size());
+        return static_cast<bool>(f);
+    };
+    auto i32 = [](std::vector<uint8_t>& out, int32_t v) {
+        const size_t at = out.size();
+        out.resize(at + 4);
+        std::memcpy(out.data() + at, &v, 4);
+    };
+    auto f32 = [](std::vector<uint8_t>& out, float v) {
+        const size_t at = out.size();
+        out.resize(at + 4);
+        std::memcpy(out.data() + at, &v, 4);
+    };
+    auto header = [&](const char* magic, int32_t nb, int32_t dim, int32_t mr) {
+        std::vector<uint8_t> b;
+        b.insert(b.end(), magic, magic + 4);
+        i32(b, nb); i32(b, dim); i32(b, mr);
+        return b;
+    };
+    bool ok = true;
+    std::vector<std::vector<float>> rows;
+    std::string err;
+
+    // Valid file: block 0 rank 1, block 1 rank 2, block 2 rank 0.
+    auto good = header("NCV1", 3, 4, 3);
+    i32(good, 1); f32(good, 1.0f);
+    for (int h = 0; h < 4; ++h) f32(good, float(h + 1));
+    i32(good, 2); f32(good, 0.5f); f32(good, 0.25f);
+    for (int k = 0; k < 2; ++k) for (int h = 0; h < 4; ++h) f32(good, float((k + 1) * (h + 1)));
+    i32(good, 0);
+    ok &= write_case(good);
+    ok &= nc_cvec_read_file(path.string(), 2.0f, 1, 2, 4, 3, rows, err, true) && rows.size() == 3 &&
+          rows[0].empty() && rows[1].size() == 10 && rows[2].empty();
+    // Scale applies only to the leading rank scales, not the basis rows.
+    ok &= rows.size() == 3 && rows[1].size() == 10 && rows[1][0] == 1.0f && rows[1][1] == 0.5f &&
+          rows[1][2] == 1.0f && rows[1][5] == 4.0f && rows[1][6] == 2.0f && rows[1][9] == 8.0f;
+
+    // Zero scale leaves every row empty; empty path is valid and clears rows.
+    rows.assign(1, {1.0f});
+    ok &= nc_cvec_read_file(path.string(), 0.0f, 0, 2, 4, 3, rows, err, true) && rows.size() == 3 &&
+          rows[0].empty() && rows[1].empty() && rows[2].empty();
+    rows.assign(1, {1.0f});
+    ok &= nc_cvec_read_file("", 1.0f, 0, 2, 4, 3, rows, err, true) && rows.empty();
+
+    // Malformed files are refused and never leave rows from a previous call.
+    auto bad_magic = good; bad_magic[0] = 'X';
+    ok &= write_case(bad_magic) && !nc_cvec_read_file(path.string(), 1.0f, 0, 2, 4, 3, rows, err, true) && !err.empty();
+    ok &= write_case(header("NCV1", 1, 4, 3)) && !nc_cvec_read_file(path.string(), 1.0f, 0, 0, 4, 1, rows, err, true);  // truncated block
+    ok &= write_case(header("NCV1", 1, 8, 3)) && !nc_cvec_read_file(path.string(), 1.0f, 0, 0, 4, 1, rows, err, true);  // dim mismatch
+    ok &= write_case(header("NCV1", 2, 4, 3)) && !nc_cvec_read_file(path.string(), 1.0f, 0, 1, 4, 1, rows, err, true);  // too many blocks
+    auto bad_rank = header("NCV1", 1, 4, 2);
+    i32(bad_rank, 3);
+    float z[3] = {1.f, 1.f, 1.f};
+    for (float v : z) f32(bad_rank, v);
+    for (int k = 0; k < 3; ++k) for (int h = 0; h < 4; ++h) f32(bad_rank, 1.f);
+    ok &= write_case(bad_rank) && !nc_cvec_read_file(path.string(), 1.0f, 0, 0, 4, 1, rows, err, true);  // rank > max
+    auto nan_data = header("NCV1", 1, 4, 1);
+    i32(nan_data, 1); f32(nan_data, 1.f);
+    f32(nan_data, std::numeric_limits<float>::quiet_NaN());
+    for (int h = 1; h < 4; ++h) f32(nan_data, 0.f);
+    ok &= write_case(nan_data) && !nc_cvec_read_file(path.string(), 1.0f, 0, 0, 4, 1, rows, err, true);  // non-finite
+    ok &= !nc_cvec_read_file(path.string(), std::numeric_limits<float>::infinity(), 0, 0, 4, 3, rows, err, true);
+    ok &= !nc_cvec_read_file(path.string(), 1.0f, 2, 1, 4, 3, rows, err, true);
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    std::printf("[%s] NCV1 loader header, scaling, layer filter and malformed-file checks\n", ok ? "PASS" : "FAIL");
+    return ok;
 }
 
 static bool test_mxfp4_cpu_gpu_parity() {
@@ -3157,6 +3278,8 @@ static bool test_iq1s_codec_parity() {
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     bool ok = true;
+    ok &= test_cvec_loader();
+    ok &= test_cvec_project();
     ok &= test_auto_cpu_threads();
     ok &= test_f32_to_bf16_cpu();
     ok &= test_mxfp4_cpu_gpu_parity();

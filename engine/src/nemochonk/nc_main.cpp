@@ -148,6 +148,9 @@ void print_usage() {
         "  --lookup N             N-gram / suffix lookup min match (0 = off, 3 = recommended)\n"
         "  --lookup-max-t N       Max suffix lookup draft tokens 1..5 (default: 5)\n"
         "  --dump-taps DIR        Dump FP32 layer taps & top-32 logits for parity verification\n"
+        "  --cvec FILE            Project wide residual streams using an NCV1 basis (opt-in)\n"
+        "  --cvec-scale F         Multiply per-direction strengths (default: 1.0)\n"
+        "  --cvec-layers A B      Inclusive block range (default: all blocks)\n"
         "  --bench                Run official pp/tg benchmark sweep\n"
         "  --pp CSV               Prefill lengths for --bench (default: 512,2048)\n"
         "  --tg N                 Decode tokens for --bench (default: 128)\n"
@@ -834,6 +837,38 @@ int main(int argc, char** argv) {
         else if (a == "--lookup") opts.lookup_min_match = std::atoi(nx().c_str());
         else if (a == "--lookup-max-t") opts.lookup_max_t = std::atoi(nx().c_str());
         else if (a == "--dump-taps") opts.dump_taps_dir = nx();
+        else if (a == "--cvec") opts.cvec_file = nx();
+        else if (a == "--cvec-scale") {
+            const std::string value = nx();
+            char* end = nullptr;
+            opts.cvec_scale = std::strtof(value.c_str(), &end);
+            if (end == value.c_str() || *end || !std::isfinite(opts.cvec_scale)) {
+                std::fprintf(stderr, "--cvec-scale expects a finite number\n");
+                return 2;
+            }
+        }
+        else if (a == "--cvec-layers") {
+            auto index = [](const std::string& value, int& out) {
+                char* end = nullptr;
+                const long v = std::strtol(value.c_str(), &end, 10);
+                if (end == value.c_str() || *end || v < 0 || v > 1000000) return false;
+                out = (int)v;
+                return true;
+            };
+            std::string first_s = nx(), last_s;
+            const size_t comma = first_s.find(',');
+            if (comma != std::string::npos) {
+                last_s = first_s.substr(comma + 1);
+                first_s = first_s.substr(0, comma);
+            } else {
+                last_s = nx();
+            }
+            if (!index(first_s, opts.cvec_first) || !index(last_s, opts.cvec_last) ||
+                opts.cvec_first > opts.cvec_last) {
+                std::fprintf(stderr, "--cvec-layers expects 0 <= A <= B\n");
+                return 2;
+            }
+        }
         else if (a == "--pp") pp_csv = nx();
         else if (a == "--tg") bench_tg = std::atoi(nx().c_str());
         else if (a == "--repeats") bench_repeats = std::atoi(nx().c_str());
